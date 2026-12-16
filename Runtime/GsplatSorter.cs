@@ -74,6 +74,13 @@ namespace Gsplat
         const string k_depthPassName = "Gsplat.ComputeDepth";
         const string k_radixSortPassName = "Gsplat.RadixSort";
 
+        // Per-camera projection parameters pushed to the draw shaders so the 2D
+        // covariance (InitCorner) can support off-center / asymmetric projections
+        // without relying on scalar reads of UNITY_MATRIX_P (which proved
+        // unreliable). Set here, per camera, via the command buffer bound to
+        // CameraEvent.BeforeForwardAlpha, so each camera renders with its own.
+        static readonly int k_projParams = Shader.PropertyToID("_GsplatProjParams");
+
         readonly GsplatGlobalRenderer m_globalRenderer = new();
 
         /// <summary>True when 2+ active renderers are being globally merged this frame.</summary>
@@ -194,6 +201,17 @@ namespace Gsplat
 
         public void DispatchSort(CommandBuffer cmd, Camera camera)
         {
+            // Push per-camera projection params for the draw shaders. focalX/focalY
+            // follow gsplat's no-/2 convention (screenSize * m, same as the original
+            // _ScreenParams.x * UNITY_MATRIX_P[0][0]), but read m00/m11 from the CPU
+            // projection matrix (reliable) instead of scalar-indexing UNITY_MATRIX_P.
+            // offX/offY are the off-center terms ((r+l)/(r-l), (t+b)/(t-b)); they are
+            // carried for completeness but the covariance Jacobian only uses focal.
+            Matrix4x4 p = camera.projectionMatrix;
+            float focalX = camera.pixelWidth * p.m00;
+            float focalY = camera.pixelHeight * p.m11;
+            cmd.SetGlobalVector(k_projParams, new Vector4(focalX, focalY, p.m02, p.m12));
+
             // --- Per-renderer depth computation ---
             cmd.BeginSample(k_depthPassName);
             foreach (var gs in m_activeGsplats)

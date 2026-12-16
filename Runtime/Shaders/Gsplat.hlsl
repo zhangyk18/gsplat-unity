@@ -7,6 +7,13 @@
 #ifndef GSPLAT_INCLUDED
 #define GSPLAT_INCLUDED
 
+// Per-camera projection parameters, set from C# (GsplatSorter.DispatchSort) via a
+// command buffer bound to CameraEvent.BeforeForwardAlpha, so each camera renders
+// with its own. (focalX, focalY, offX, offY) where focal = screenSize * m (gsplat's
+// no-/2 convention) and off are the off-center terms. Used by InitCorner to support
+// off-center / asymmetric projections without scalar-indexing UNITY_MATRIX_P.
+float4 _GsplatProjParams;
+
 struct SplatSource
 {
     uint order;
@@ -19,7 +26,6 @@ struct SplatCenter
     float3 view;
     float4 proj;
     float4x4 modelView;
-    float projMat00;
 };
 
 struct SplatCovariance
@@ -51,7 +57,6 @@ bool InitCenter(float4x4 modelView, float3 modelCenter, out SplatCenter center)
     centerProj.z = clamp(centerProj.z, -abs(centerProj.w), abs(centerProj.w));
     center.view = centerView.xyz / centerView.w;
     center.proj = centerProj;
-    center.projMat00 = UNITY_MATRIX_P[0][0];
     center.modelView = modelView;
     return true;
 }
@@ -106,15 +111,26 @@ bool InitCorner(SplatSource source, SplatCovariance covariance, SplatCenter cent
         covA.z, covB.y, covB.z
     );
 
-    float focal = _ScreenParams.x * center.projMat00;
+    // Per-axis pixel focal lengths from the CPU-provided _GsplatProjParams
+    // (focalX = screenW * m00, focalY = screenH * m11, gsplat's no-/2 convention),
+    // read from the camera's projection matrix on the CPU side. This supports
+    // off-center / asymmetric projections (independent X/Y focal) without
+    // scalar-indexing UNITY_MATRIX_P, which proved unreliable in the vertex
+    // shader. The off-center shift (offX/offY) is a constant screen-space
+    // translation already applied via center.proj = mul(UNITY_MATRIX_P,
+    // centerView), so it does not enter the Jacobian. vmin/c below still use
+    // _ScreenParams (same camera, only affects size cap / clip conversion).
+    float focalX = _GsplatProjParams.x;
+    float focalY = _GsplatProjParams.y;
 
     float3 v = unity_OrthoParams.w == 1.0 ? float3(0.0, 0.0, 1.0) : center.view.xyz;
 
-    float J1 = focal / v.z;
-    float2 J2 = -J1 / v.z * v.xy;
+    float J1 = focalX / v.z;
+    float J2y = focalY / v.z;
+    float2 J2 = float2(-J1 / v.z * v.x, -J2y / v.z * v.y);
     float3x3 J = float3x3(
         J1, 0.0, J2.x,
-        0.0, J1, J2.y,
+        0.0, J2y, J2.y,
         0.0, 0.0, 0.0
     );
 
